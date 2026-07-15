@@ -44,6 +44,7 @@ pub struct GoldFish {
     ownbook: bool,
     ponder: bool,
     hash_size_mb: usize,
+    multipv: u8,
 }
 
 impl GoldFish {
@@ -57,6 +58,7 @@ impl GoldFish {
             ownbook: false,
             ponder: false,
             hash_size_mb: 64,
+            multipv: 1,
         })
     }
 
@@ -86,6 +88,13 @@ impl GoldFish {
                 self.book = Some(OpeningBook::new(value)?);
             }
             "Ponder" => self.ponder = value == "true",
+            "MultiPV" => {
+                let value = value.parse()?;
+                if value < 1 {
+                    return Err(GoldFishError::OutOfRange(1, 255));
+                }
+                self.multipv = value;
+            }
             _ => {}
         }
 
@@ -139,6 +148,7 @@ impl GoldFish {
                             &mut self.tt,
                             &mut self.history,
                             &mut self.clock,
+                            self.multipv,
                             |_| (),
                         );
 
@@ -173,6 +183,7 @@ impl GoldFish {
             &mut self.tt,
             &mut self.history,
             &mut self.clock,
+            self.multipv,
             &mut callback,
         );
 

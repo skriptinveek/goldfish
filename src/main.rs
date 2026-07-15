@@ -66,6 +66,7 @@ fn main() {
                             println!("option name Ponder type check default false");
                             println!("option name OwnBook type check default false");
                             println!("option name BookFile type string default ");
+                            println!("option name MultiPV type spin default 1 min 1 max 255");
                             println!("uciok");
                         }
                         Some("ucinewgame") => {
@@ -280,9 +281,10 @@ fn main() {
                 }
                 UCIMessage::Event(event) => match event {
                     IterationInfo(info) => println!(
-                        "info depth {} seldepth {} multipv 1 score {} nodes {} nps {} hashfull {} time {} pv {}",
+                        "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} time {} pv {}",
                         info.depth,
                         info.seldepth,
+                        info.multipv,
                         match info.score {
                             Score::CP(score) => format!("cp {score}"),
                             Score::Mate(score) => format!("mate {score}"),
