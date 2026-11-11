@@ -1,4 +1,7 @@
 /target
+/tournament/__pycache__/
+/tournament/bin/
+/tournament/results/
 *.txt
 *.data*
 *.json*
