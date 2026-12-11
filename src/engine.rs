@@ -1,4 +1,5 @@
 use std::{
+    num::ParseIntError,
     sync::{Arc, atomic::AtomicBool},
     time::Instant,
 };
@@ -26,36 +27,48 @@ pub enum GoldFishError {
     InvalidMove(String),
     #[error("OpeningBookError: {0}")]
     OpeningBook(#[from] OpeningBookError),
+    #[error("Failed to parse as an integer")]
+    ParseIntError(#[from] ParseIntError),
+    #[error("Value out of range: {0} - {1}")]
+    OutOfRange(u32, u32),
 }
 
 const STARTPOS: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 pub struct GoldFish {
     gamestate: GameState,
-    tt: Option<TranspositionTable>,
-    history: Option<HistoryHeuristic>,
+    tt: TranspositionTable,
+    history: HistoryHeuristic,
     clock: Clock,
     book: Option<OpeningBook>,
     ownbook: bool,
+    ponder: bool,
+    hash_size_mb: usize,
 }
 
 impl GoldFish {
     pub fn new() -> Result<Self, GoldFishError> {
         Ok(Self {
             gamestate: GameState::from_fen(STARTPOS)?,
-            tt: None,
-            history: None,
+            tt: TranspositionTable::new(64),
+            history: HistoryHeuristic::new(),
             book: None,
             clock: Clock::default(),
             ownbook: false,
+            ponder: false,
+            hash_size_mb: 64,
         })
     }
 
     pub fn set_option(&mut self, name: &str, value: &str) -> Result<(), GoldFishError> {
         match name {
             "Hash" => {
-                let hash = value.parse().unwrap();
-                self.tt = Some(TranspositionTable::new(hash));
+                let hash = value.parse()?;
+                if hash < 1 || hash > 1048576 {
+                    return Err(GoldFishError::OutOfRange(1, 1048576));
+                }
+                self.hash_size_mb = hash;
+                self.tt = TranspositionTable::new(hash);
             }
             "OwnBook" => {
                 if let None = self.book {
@@ -72,6 +85,7 @@ impl GoldFish {
                 }
                 self.book = Some(OpeningBook::new(value)?);
             }
+            "Ponder" => self.ponder = value == "true",
             _ => {}
         }
 
@@ -87,8 +101,8 @@ impl GoldFish {
     }
 
     pub fn new_game(&mut self) -> Result<(), GoldFishError> {
-        self.history = None;
-        self.tt = None;
+        self.history = HistoryHeuristic::new();
+        self.tt = TranspositionTable::new(self.hash_size_mb);
         Ok(())
     }
 
@@ -113,25 +127,30 @@ impl GoldFish {
                 let undo = gs.make_move(best_move);
                 let legal_moves = gs.legal_moves(All);
                 let pondering = limits.ponder;
-                let ponder = book.choose(gs.zobrist, &legal_moves).or_else(|| {
-                    limits.movetime = Some(50);
-                    self.clock.load_clock(gs.turn, &limits);
-                    let (best_move, _) = iterative_deepening(
-                        gs,
-                        limits,
-                        stop,
-                        ponderhit,
-                        &mut self.tt,
-                        &mut self.history,
-                        &mut self.clock,
-                        |_| (),
-                    );
+                let ponder = if self.ponder {
+                    book.choose(gs.zobrist, &legal_moves).or_else(|| {
+                        limits.movetime = Some(50);
+                        self.clock.load_clock(gs.turn, &limits);
+                        let (best_move, _) = iterative_deepening(
+                            gs,
+                            limits,
+                            stop,
+                            ponderhit,
+                            &mut self.tt,
+                            &mut self.history,
+                            &mut self.clock,
+                            |_| (),
+                        );
 
-                    best_move
-                });
+                        best_move
+                    })
+                } else {
+                    None
+                };
                 gs.unmake_move(undo);
 
-                while pondering
+                while self.ponder
+                    && pondering
                     && !ponderhit.load(std::sync::atomic::Ordering::Relaxed)
                     && !stop.load(std::sync::atomic::Ordering::Relaxed)
                 {
@@ -157,7 +176,7 @@ impl GoldFish {
             &mut callback,
         );
 
-        callback(EngineEvent::SearchFinished { best_move, ponder });
+        callback(EngineEvent::SearchFinished { best_move, ponder: if self.ponder { ponder } else { None } });
         Ok(())
     }
 

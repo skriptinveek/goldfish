@@ -1,6 +1,7 @@
 mod negamax;
 mod ordermoves;
 mod quiescence;
+mod root_search;
 pub mod search_types;
 
 use std::{
@@ -15,13 +16,12 @@ use std::{
 use crate::{
     EngineEvent,
     clock::Clock,
-    game::{GameState, MoveGenMode},
+    game::GameState,
     history::HistoryHeuristic,
     search::{
-        negamax::negamax,
+        root_search::root_search,
         search_types::{
-            EngineLimits, IterationInfo, PVTable, Score, SearchContext, SearchCounters,
-            SearchStats, SearchType::FullSearch,
+            EngineLimits, IterationInfo, PVTable, Score, SearchContext, SearchCounters, SearchStats,
         },
     },
     transposition::TranspositionTable,
@@ -37,19 +37,16 @@ pub fn iterative_deepening<F>(
     limits: EngineLimits,
     stop: &Arc<AtomicBool>,
     ponderhit: &Arc<AtomicBool>,
-    tt: &mut Option<TranspositionTable>,
-    history: &mut Option<HistoryHeuristic>,
+    tt: &mut TranspositionTable,
+    history_heuristics: &mut HistoryHeuristic,
     clock: &mut Clock,
     mut callback: F,
 ) -> (Option<Move>, Option<Move>)
 where
     F: FnMut(EngineEvent),
 {
-    let tt = tt.get_or_insert_with(|| TranspositionTable::new(64));
-    let history_heuristics = history.get_or_insert_with(HistoryHeuristic::new);
     let mut pv_table = PVTable::new();
-    pv_table.table[0][0] = gs.legal_moves(MoveGenMode::All).get(0).copied();
-    let mut pv = None;
+    let mut line = None;
     let mut nodes_in_last_iteration = 0;
     let mut depth = 1;
 
@@ -74,7 +71,7 @@ where
         ctx.seldepth = 0;
         ctx.stopped = false;
 
-        let result = negamax(gs, depth, 0, -MATE, MATE, &pv, true, FullSearch, &mut ctx);
+        let result = root_search(gs, depth, &mut ctx, line, Some(&mut callback));
 
         let elapsed = ctx.start_time.elapsed().as_millis();
         if ctx.stopped
@@ -84,10 +81,16 @@ where
             break;
         }
 
-        pv = ctx.pv_table.table[0][..ctx.pv_table.length[0] as usize]
-            .iter()
-            .copied()
+        line = Some(result);
+
+        let value = line.map_or_else(|| -MATE, |l| l.score);
+        let line: Vec<_> = result
+            .pv
+            .into_iter()
+            .take_while(|x| x.is_some())
+            .map(Option::unwrap)
             .collect();
+        let line = (!line.is_empty()).then_some(line);
 
         let duration = start.elapsed();
         let tt_stats = ctx.tt.stats();
@@ -95,10 +98,10 @@ where
         callback(EngineEvent::IterationInfo(IterationInfo {
             depth,
             seldepth: ctx.seldepth,
-            score: score(result.score),
-            raw_score: result.score,
+            score: score(value),
+            raw_score: value,
             time: duration,
-            best_line: pv.clone(),
+            best_line: line.clone(),
             hashfull: tt_stats.hashfull,
             tt_stats: mem::take(tt_stats),
             qsearch_stats: ctx.qsearch_stats,
@@ -118,8 +121,10 @@ where
         nodes_in_last_iteration = ctx.search_stats.search_counters.nodes;
     }
 
-    let best_move = pv.as_ref().and_then(|pv| pv.get(0).copied());
-    let ponder = pv.as_ref().and_then(|pv| pv.get(1).copied());
+    let line: Vec<_> = line.and_then(|line| line.pv.iter().copied().collect()).unwrap();
+
+    let best_move = line.first().copied();
+    let ponder = line.get(1).copied();
 
     (best_move, ponder)
 }
